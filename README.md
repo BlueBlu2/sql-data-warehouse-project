@@ -1,38 +1,104 @@
 # SQL Data Warehouse Project
 
-Building a modern data warehouse with SQL Server, including ETL processes, data modeling, and analytics.
+A data warehouse on SQL Server, built with the medallion pattern: six raw CSV files from two
+source systems land in `bronze`, get cleaned in `silver`, and are modelled into a star schema in
+`gold`. A test pack of 63 checks runs against the warehouse and tells you what broke.
 
-The project takes six raw CSV extracts from two source systems (CRM and ERP), cleans them, and
-models them into a star schema that an analyst or a BI tool can query directly.
-
-- **Database:** `DataWarehouse`
-- **Schemas:** `bronze`, `silver`, `gold`
-- **Loading strategy:** full load (truncate and reload) in every layer
-- **Engine:** Microsoft SQL Server
+| | |
+|---|---|
+| Engine | Microsoft SQL Server 2019 or later (Express is enough) |
+| Database | `DataWarehouse` |
+| Schemas | `bronze`, `silver`, `gold` |
+| Load strategy | full load: truncate and reload on every run |
+| Data quality tests | 63 checks: 15 bronze, 31 silver, 17 gold |
+| License | MIT |
 
 ---
 
 ## Table of contents
 
-- [Architecture](#architecture)
 - [Repository structure](#repository-structure)
+- [The data](#the-data)
+- [Architecture](#architecture)
 - [Bronze layer](#bronze-layer)
 - [Silver layer](#silver-layer)
 - [Gold layer](#gold-layer)
 - [Data model](#data-model)
+- [Data quality tests](#data-quality-tests)
 - [Prerequisites](#prerequisites)
 - [How to run](#how-to-run)
 - [Verification queries](#verification-queries)
-- [Design notes and known limitations](#design-notes-and-known-limitations)
+- [Design notes and limitations](#design-notes-and-limitations)
 - [Roadmap](#roadmap)
-- [License](#license)
+- [Credit and license](#credit-and-license)
+
+---
+
+## Repository structure
+
+```
+sql-data-warehouse-project/
+├── datasets/
+│   ├── source_crm/
+│   │   ├── cust_info.csv          # customers
+│   │   ├── prd_info.csv           # products
+│   │   └── sales_details.csv      # order lines
+│   └── source_erp/
+│       ├── CUST_AZ12.csv          # birthdate and gender
+│       ├── LOC_A101.csv           # country
+│       └── PX_CAT_G1V2.csv        # product category
+├── docs/
+│   ├── data_flow.png              # end-to-end data flow
+│   └── star_schema.png            # gold layer star schema
+├── scripts/
+│   ├── init_database.sql          # creates the database and the three schemas
+│   ├── bronze_ddl.sql             # six raw tables
+│   ├── bronze_load.sql            # procedure: bronze.load_bronze
+│   ├── silver_ddl.sql             # six cleaned tables
+│   ├── silver_load.sql            # procedure: silver.load_silver
+│   └── ddl_gold.sql               # three views: two dimensions, one fact
+├── tests/
+│   ├── quality_checks_bronze.sql  # 15 checks on the raw layer
+│   ├── quality_checks_silver.sql  # 31 checks on the cleaned layer
+│   ├── quality_checks_gold.sql    # 17 checks on the star schema
+│   ├── run_tests.sql              # runs all three and returns one summary
+│   └── README.txt                 # what each check means, how to read a failure
+├── LICENSE
+└── README.md
+```
+
+---
+
+## The data
+
+Six CSV extracts, two source systems, about 116,000 rows in total.
+
+| System | File | Rows | Contents |
+|---|---|---|---|
+| CRM | `cust_info.csv` | 18,494 | Customer names, marital status, gender, create date |
+| CRM | `prd_info.csv` | 397 | Product name, cost, product line, validity dates |
+| CRM | `sales_details.csv` | 60,398 | Order lines: product, customer, three dates, amount, quantity, price |
+| ERP | `CUST_AZ12.csv` | 18,484 | Customer birthdate and gender |
+| ERP | `LOC_A101.csv` | 18,484 | Customer country |
+| ERP | `PX_CAT_G1V2.csv` | 37 | Product category, subcategory, maintenance |
+
+Two source systems are needed because neither one has the full picture. The CRM holds customers,
+products and sales, but it has no birthdate, no country, and no product category. The ERP holds
+those three, keyed by the same customer and product numbers in a slightly different format. The
+merge happens in the Gold dimension views.
+
+The data is deliberately dirty, the way real extracts are: names with trailing spaces, `M` and `S`
+instead of full words, dates as integers such as `20101229`, `NULL` and negative prices, and
+customer ids written three different ways across the two systems (`AW00011000`, `NASAW00011000`,
+`AW-00011000`). Cleaning it is what the Silver layer is for.
 
 ---
 
 ## Architecture
 
-The warehouse follows the medallion pattern: raw data lands first, gets cleaned, then gets shaped for
-analysis. Each layer reads only from the layer before it, so a problem can be traced in one direction.
+The warehouse follows the medallion pattern: raw data lands first, gets cleaned, then gets shaped
+for analysis. Each layer reads only from the layer before it, so a problem can be traced in one
+direction.
 
 ![End-to-end data flow](docs/data_flow.png)
 
@@ -41,46 +107,6 @@ analysis. Each layer reads only from the layer before it, so a problem can be tr
 | Bronze | `bronze` | Exact copies of the source files, no changes | `scripts/bronze_ddl.sql`, `scripts/bronze_load.sql` |
 | Silver | `silver` | The same data after cleaning, standardizing and validating | `scripts/silver_ddl.sql`, `scripts/silver_load.sql` |
 | Gold | `gold` | Two dimension views and one fact view (star schema) | `scripts/ddl_gold.sql` |
-
-Two source systems are needed because neither one has the full picture. The CRM holds customers,
-products and sales, but it has no birthdate, no country, and no product category. The ERP holds
-those three, keyed by the same customer and product numbers in a slightly different format. The
-merge happens in the Gold dimension views.
-
-| System | File | Bronze table | Contents |
-|---|---|---|---|
-| CRM | `cust_info.csv` | `bronze.crm_cust_info` | Customer names, marital status, gender, create date |
-| CRM | `prd_info.csv` | `bronze.crm_prd_info` | Product name, cost, product line, validity dates |
-| CRM | `sales_details.csv` | `bronze.crm_sales_details` | Order lines: product, customer, three dates, amount, quantity, price |
-| ERP | `LOC_A101.csv` | `bronze.erp_loc_a101` | Customer country |
-| ERP | `CUST_AZ12.csv` | `bronze.erp_cust_az12` | Customer birthdate and gender |
-| ERP | `PX_CAT_G1V2.csv` | `bronze.erp_px_cat_g1v2` | Product category, subcategory, maintenance |
-
----
-
-## Repository structure
-
-```
-sql-data-warehouse-project/
-├── LICENSE
-├── README.md
-├── datasets/                  # source CSV files (empty in the repo)
-│   └── placeholder
-├── docs/
-│   └── placeholder
-├── scripts/
-│   ├── init_database.sql      # creates the database and the three schemas
-│   ├── bronze_ddl.sql         # six raw tables
-│   ├── bronze_load.sql        # procedure: bronze.load_bronze
-│   ├── silver_ddl.sql         # six cleaned tables
-│   ├── silver_load.sql        # procedure: silver.load_silver
-│   ├── ddl_gold.sql           # three views: two dimensions, one fact
-│   └── placeholder
-└── tests/
-    └── placeholder
-```
-
-The `datasets`, `docs` and `tests` folders currently hold only a `placeholder` file.
 
 ---
 
@@ -92,11 +118,11 @@ The `datasets`, `docs` and `tests` folders currently hold only a `placeholder` f
 
 `scripts/bronze_ddl.sql` creates six tables, one per source file. They are deliberately loose:
 
-- no `PRIMARY KEY`, no `FOREIGN KEY`, no `NOT NULL` — Bronze is not responsible for data quality,
-  and a constraint here would fail the whole load because of one bad row;
+- no `PRIMARY KEY`, no `FOREIGN KEY`, no `NOT NULL`. Bronze is not responsible for data quality, and
+  a constraint here would fail the whole load because of one bad row;
 - every text column is `NVARCHAR(50)`;
 - the three sales dates are `INT` because they arrive as numbers such as `20101229`;
-- every script drops the table first if it exists, so it can be re-run at any time.
+- each table is dropped first if it exists, so the script can be re-run at any time.
 
 | Table | Columns |
 |---|---|
@@ -109,17 +135,17 @@ The `datasets`, `docs` and `tests` folders currently hold only a `placeholder` f
 
 `scripts/bronze_load.sql` creates the procedure `bronze.load_bronze`, which:
 
-1. records the batch start time in `@batch_start_time`;
+1. records the batch start time;
 2. for each of the six tables: `TRUNCATE TABLE`, then `BULK INSERT` from its CSV file with
    `FIRSTROW = 2` (skip the header), `FIELDTERMINATOR = ','` and `TABLOCK`;
 3. measures each table load with `GETDATE()` and `DATEDIFF(MILLISECOND, ...)` and prints it;
 4. prints the total batch duration;
-5. wraps everything in `TRY ... CATCH`: the `CATCH` block prints the error message, number and state,
-   then rethrows with `THROW` so the caller knows the load failed.
+5. wraps everything in `TRY ... CATCH`: the `CATCH` block prints the error message, number and
+   state, then rethrows with `THROW` so the caller knows the load failed.
 
 ```sql
 BULK INSERT bronze.crm_cust_info
-FROM 'D:\Work\code\SQL\sql-data-warehouse-project\...\datasets\source_crm\cust_info.csv'
+FROM 'D:\Work\code\SQL\sql-data-warehouse-project\datasets\source_crm\cust_info.csv'
 WITH (
     FIRSTROW = 2,
     FIELDTERMINATOR = ',',
@@ -128,7 +154,7 @@ WITH (
 ```
 
 > **Before running:** the six file paths are hard-coded inside the procedure. Replace them with the
-> location of the CSV files on your machine. The path must be readable by the SQL Server service
+> location of `datasets/` on your machine. The path must be readable by the SQL Server service
 > account, not by your Windows user.
 
 ---
@@ -137,21 +163,22 @@ WITH (
 
 `scripts/silver_ddl.sql` creates the same six tables with the same names, plus:
 
-- `dwh_create_date DATETIME2 DEFAULT GETDATE()` on all six tables — when the row was written to the
-  warehouse. The load procedure does not list this column in its `INSERT`, so the default fills it;
-- `cat_id` in `silver.crm_prd_info`, extracted from `prd_key`, which is the key that joins to the ERP
-  category table;
+- `dwh_create_date DATETIME2 DEFAULT GETDATE()` on all six tables, recording when the row was
+  written to the warehouse. The load procedure does not list this column in its `INSERT`, so the
+  default fills it;
+- `cat_id` in `silver.crm_prd_info`, extracted from `prd_key`, which is the key that joins to the
+  ERP category table;
 - correct data types: sales dates are `DATE` instead of `INT`, product validity dates are `DATE`
   instead of `DATETIME`.
 
-`scripts/silver_load.sql` creates `silver.load_silver`, which truncates each table and reloads it from
-its Bronze counterpart with `INSERT ... SELECT`. All the transformation lives in the `SELECT`:
+`scripts/silver_load.sql` creates `silver.load_silver`, which truncates each table and reloads it
+from its Bronze counterpart with `INSERT ... SELECT`. All the transformation lives in the `SELECT`.
 
 ### `silver.crm_cust_info`
 
 | Rule | Detail |
 |---|---|
-| Deduplicate | `ROW_NUMBER() OVER (PARTITION BY cst_id ORDER BY cst_create_date DESC)`, keep `flag_last = 1` |
+| Deduplicate | `ROW_NUMBER() OVER (PARTITION BY cst_id ORDER BY cst_create_date DESC)`, keep the row where the flag is 1 |
 | Drop rows without a customer id | `WHERE cst_id IS NOT NULL` |
 | Trim names | `TRIM(cst_firstname)`, `TRIM(cst_lastname)` |
 | Marital status | `S` becomes `Single`, `M` becomes `Married`, anything else `'n/a'` |
@@ -173,25 +200,25 @@ WHERE flag_last = 1;
 
 | Rule | Detail |
 |---|---|
-| Category key | `cat_id = REPLACE(SUBSTRING(prd_key, 1, 5), '-', '_')` — first five characters, hyphen to underscore |
-| Product number | `prd_key = SUBSTRING(prd_key, 7, LEN(prd_key))` — everything from the seventh character |
+| Category key | `cat_id = REPLACE(SUBSTRING(prd_key, 1, 5), '-', '_')`: first five characters, hyphen to underscore |
+| Product number | `prd_key = SUBSTRING(prd_key, 7, LEN(prd_key))`: everything from the seventh character |
 | Missing cost | `ISNULL(prd_cost, 0)` |
 | Product line | `M` Mountain, `R` Road, `S` Other Sales, `T` Touring, anything else `'n/a'` |
 | Validity end date | `LEAD(prd_start_dt) OVER (PARTITION BY prd_key ORDER BY prd_start_dt) - 1`, cast to `DATE` |
 
-The last record per `prd_key` keeps a `NULL` `prd_end_dt`; that is how the Gold dimension finds the
+The last record per `prd_key` keeps a `NULL` `prd_end_dt`. That is how the Gold dimension finds the
 current version of each product.
 
 ### `silver.crm_sales_details`
 
 | Rule | Detail |
 |---|---|
-| Date validation | `CASE WHEN sls_order_dt <= 0 OR LEN(sls_order_dt) != 8 THEN NULL ELSE CAST(CAST(sls_order_dt AS VARCHAR) AS DATE) END`, same for ship and due date |
+| Date validation | `CASE WHEN sls_order_dt <= 0 OR LEN(sls_order_dt) != 8 THEN NULL ELSE CAST(CAST(sls_order_dt AS VARCHAR) AS DATE) END`, same for the ship and due dates |
 | Amount reconciliation | if `sls_sales` is `NULL`, `<= 0`, or not equal to `sls_quantity * ABS(sls_price)`, recalculate it as `sls_quantity * ABS(sls_price)` |
 | Price correction | if `sls_price` is `NULL` or `<= 0`, recalculate it as `sls_sales / NULLIF(sls_quantity, 0)` |
 
-The business rule behind it: `Sales = Quantity * ABS(Price)`. `ABS` is there because a negative price
-in the source is a data entry mistake, not a discount. `NULLIF` prevents a division by zero.
+The business rule behind it: `Sales = Quantity * ABS(Price)`. `ABS` is there because a negative
+price in the source is a data entry mistake, not a discount. `NULLIF` prevents a division by zero.
 
 ### `silver.erp_loc_a101`
 
@@ -206,25 +233,26 @@ anything else `'n/a'`.
 
 ### `silver.erp_px_cat_g1v2`
 
-Direct copy of `id`, `cat`, `subcat`, `maintenance`. No transformation is needed for this file.
+Direct copy of `id`, `cat`, `subcat`, `maintenance`. No transformation is applied to this file.
 
 ---
 
 ## Gold layer
 
-`scripts/ddl_gold.sql` creates three views. They are views, not tables: no duplicate storage, no extra
-load step, and the analysis is never behind Silver.
+`scripts/ddl_gold.sql` creates three views. They are views, not tables: no duplicate storage, no
+extra load step, and the analysis is never behind Silver. The script drops each view before
+recreating it, so it can be re-run.
 
 | View | Grain | Key |
 |---|---|---|
 | `gold.dim_customers` | one row per customer | `customer_key` (surrogate), `customer_id` (natural) |
 | `gold.dim_products` | one row per current product | `product_key` (surrogate), `product_number` (natural) |
-| `gold.fact_sales` | one row per order line (order + product) | `order_number` + the two dimension keys |
+| `gold.fact_sales` | one row per order line (order plus product) | `order_number` plus the two dimension keys |
 
 ### `gold.dim_customers`
 
-Sources: `silver.crm_cust_info` (the driver) `LEFT JOIN` `silver.erp_cust_az12` on `cst_key = cid`,
-and `LEFT JOIN` `silver.erp_loc_a101` on `cst_key = cid`.
+Sources: `silver.crm_cust_info` (the driver) `LEFT JOIN` `silver.erp_cust_az12` on
+`cst_key = cid`, and `LEFT JOIN` `silver.erp_loc_a101` on `cst_key = cid`.
 
 | Column | Source |
 |---|---|
@@ -278,26 +306,75 @@ Sources: `silver.crm_sales_details` `LEFT JOIN` `gold.dim_products` on
   products produces three rows with the same `order_number` and `customer_key` and three different
   product keys. Counting orders therefore needs `COUNT(DISTINCT order_number)`, never `COUNT(*)`.
 - **Surrogate keys.** `customer_key` and `product_key` are generated with `ROW_NUMBER()`. They cannot
-  come from an `IDENTITY` column because Gold objects are views and a view has no storage to hold one.
-  The natural keys (`customer_id`, `product_number`) stay in the dimensions so rows can always be
-  traced back to the source.
-- **Degenerate dimension.** `order_number` describes the order but has no attributes of its own, so it
-  stays in the fact table instead of getting a dimension table.
+  come from an `IDENTITY` column because Gold objects are views and a view has no storage to hold
+  one. The natural keys (`customer_id`, `product_number`) stay in the dimensions so rows can always
+  be traced back to the source.
+- **Degenerate dimension.** `order_number` describes the order but has no attributes of its own, so
+  it stays in the fact table instead of getting a dimension table.
 - **Measures.** `sales_amount` and `quantity` are additive: they can be summed across any dimension.
-  `price` is not additive — averaging or taking min/max is the only thing that makes sense, or
-  `SUM(sales_amount) / SUM(quantity)`.
-- **Why `price` is in the fact but `cost` is in the dimension.** `price` describes the event: what the
-  customer actually paid at that moment, and it must stay frozen even if the price changes later.
-  `cost` describes the product, so it belongs to the dimension.
+  `price` is not additive. Averaging it, or taking min and max, is the only thing that makes sense,
+  or `SUM(sales_amount) / SUM(quantity)`.
+- **Why `price` is in the fact but `cost` is in the dimension.** `price` describes the event: what
+  the customer actually paid at that moment, and it must stay frozen even if the price changes
+  later. `cost` describes the product, so it belongs to the dimension.
+
+---
+
+## Data quality tests
+
+`tests/` holds 63 checks that run against the loaded warehouse. All of them are read-only: nothing
+is inserted, updated or deleted in the project tables, and every re-run gives the same result.
+
+| File | Layer | Checks |
+|---|---|---|
+| `quality_checks_bronze.sql` | Bronze | 15, `BRZ-01` to `BRZ-15` |
+| `quality_checks_silver.sql` | Silver | 31, `SLV-01` to `SLV-31` |
+| `quality_checks_gold.sql` | Gold | 17, `GLD-01` to `GLD-17` |
+| `run_tests.sql` | all | runs the three files in order and returns one summary |
+| `README.txt` | | what each check means, and how to read a failure |
+
+**What they cover.** Bronze checks that the raw data landed intact: the six tables have rows, keys
+are present and not duplicated, dates are eight-digit integers in a plausible range. Silver checks
+that the cleaning rules actually applied: no duplicate or lost customers, names trimmed, gender and
+marital status inside the accepted values, `cat_id` and `prd_key` derived correctly, the product
+validity dates chained with no gaps and exactly one current version per product, sales dates
+converted, `sales = quantity * ABS(price)`, and no orphan keys between the CRM and ERP tables. Gold
+checks that the star schema is sound: surrogate keys unique, one row per customer, row counts
+matching Silver, no fan-out in the fact table, no `NULL` dimension keys, and revenue and quantity
+matching Silver.
+
+**How to run.** In SSMS: turn on SQLCMD Mode (Query > SQLCMD Mode), open `tests/run_tests.sql`, and
+run it. From the command line, inside the `tests` folder:
+
+```
+sqlcmd -S . -d DataWarehouse -i run_tests.sql
+```
+
+The `:r` lines inside `run_tests.sql` are relative paths, so run it from the `tests` folder and keep
+the three check files next to it. You can also run any single check file on its own, without the
+runner.
+
+**What you get.** One row per check with `check_id`, `check_name`, `failed_rows` and `status`
+(`PASS` or `FAIL`), then one summary row: `total_checks`, `passed_checks`, `failed_checks`, and
+`failed_check_names` with every failure in a single cell (`No failures` when the load is clean).
+
+**One failure to expect.** `SLV-18` checks that `sales = quantity * price`. It can fail on a small
+number of rows, and that is a limit of the repair rule, not bad data: `sls_price` and `sls_sales` are
+`INT`, so the price repaired as `sales / quantity` loses the remainder (`100 / 3 = 33`, and
+`3 * 33 = 99`). The fix is `DECIMAL(10,2)` on both columns, and it is on the roadmap below.
+
+`tests/README.txt` goes further: it lists every check, explains how to tell a pipeline bug from a
+source data problem, and names the other known cases worth knowing before calling a check broken.
 
 ---
 
 ## Prerequisites
 
-- SQL Server 2019 or later (Express is enough) and SSMS or `sqlcmd`.
-- Permissions: `CREATE DATABASE`, `BULK INSERT` (member of `bulkadmin` or `sysadmin`), and read access
-  to the folder that holds the CSV files.
-- The six CSV files, in `datasets\source_crm` and `datasets\source_erp`.
+- SQL Server 2019 or later (Express is enough) and SSMS or `sqlcmd`. The tests need SQL Server 2017
+  or later, because they use `STRING_AGG` and `TRIM`.
+- Permissions: `CREATE DATABASE`, `BULK INSERT` (member of `bulkadmin` or `sysadmin`), and read
+  access to the folder that holds the CSV files.
+- The repository cloned locally, so `datasets/` is on disk.
 
 ---
 
@@ -305,39 +382,37 @@ Sources: `silver.crm_sales_details` `LEFT JOIN` `gold.dim_products` on
 
 Run the scripts in this order. Each one assumes the previous one finished.
 
-1. **Create the environment**
+1. **Create the environment.** Run `scripts/init_database.sql` in `master`. It drops
+   `DataWarehouse` if it exists and recreates it with the three schemas. Do not run it on a server
+   that holds other databases.
 
-   ```sql
-   -- scripts/init_database.sql, run in master
-   ```
+2. **Create the Bronze tables.** Run `scripts/bronze_ddl.sql`.
 
-   This drops `DataWarehouse` if it exists and recreates it with the three schemas. Do not run it on a
-   server that holds other databases.
+3. **Point the load at your files.** Open `scripts/bronze_load.sql` and replace the six hard-coded
+   paths (`D:\Work\code\SQL\...`) with the location of `datasets/` on your machine.
 
-2. **Create the Bronze tables** — run `scripts/bronze_ddl.sql`.
-
-3. **Point the load at your files** — open `scripts/bronze_load.sql` and replace the six hard-coded
-   paths (`D:\Work\code\SQL\...`) with the location of the CSV files on your machine.
-
-4. **Load Bronze** — run `scripts/bronze_load.sql` to create the procedure, then:
+4. **Load Bronze.** Run `scripts/bronze_load.sql` to create the procedure, then:
 
    ```sql
    EXEC bronze.load_bronze;
    ```
 
-   You should see `Loading Bronze Layer is Completed` and the duration of each table.
+   You should see the load complete, with the duration of each table.
 
-5. **Create the Silver tables** — run `scripts/silver_ddl.sql`.
+5. **Create the Silver tables.** Run `scripts/silver_ddl.sql`.
 
-6. **Load Silver** — run `scripts/silver_load.sql`, then:
+6. **Load Silver.** Run `scripts/silver_load.sql`, then:
 
    ```sql
    EXEC silver.load_silver;
    ```
 
-7. **Build Gold** — run `scripts/ddl_gold.sql` to create the three views.
+7. **Build Gold.** Run `scripts/ddl_gold.sql` to create the three views.
 
-8. **Check the result**
+8. **Run the tests.** Open `tests/run_tests.sql` with SQLCMD Mode on, or run it with `sqlcmd` from
+   the `tests` folder. Read the summary row at the end.
+
+9. **Check the result by hand.**
 
    ```sql
    SELECT TOP (10) * FROM gold.fact_sales;
@@ -425,45 +500,51 @@ ORDER BY total_sales DESC;
 
 ---
 
-## Design notes and known limitations
+## Design notes and limitations
 
-- **Full load only.** Every run truncates and reloads. There is no delta load, no watermark column and
-  no change detection.
+- **Full load only.** Every run truncates and reloads. There is no delta load, no watermark column
+  and no change detection.
 - **Hard-coded file paths.** The six `BULK INSERT` paths live inside `bronze.load_bronze`, so the
   script is not portable between machines.
-- **No transaction around the Silver loads.** The six `TRUNCATE` + `INSERT` pairs run one after
+- **No transaction around the Silver loads.** The six `TRUNCATE` plus `INSERT` pairs run one after
   another. If the fourth table fails, the first three hold the new data, the fourth is empty and the
   last two still hold the previous run's data. The `CATCH` block reports the error and rethrows, but
   the data stays in that mixed state.
 - **`CAST` rather than `TRY_CAST` on the sales dates.** The guard checks for values `<= 0` or longer
-  than eight digits, but an eight-digit value that is not a real date (for example `20261345`) passes
-  the guard and makes `CAST` throw, which stops the whole load.
+  than eight digits, but an eight-digit value that is not a real date (for example `20261345`)
+  passes the guard and makes `CAST` throw, which stops the whole load.
+- **Money columns are `INT`.** `sls_sales`, `sls_price` and `prd_cost` are integers, so the repaired
+  price loses its remainder and `sales = quantity * price` does not always hold. This is what
+  `SLV-18` catches.
 - **Price correction uses the original amount.** When the price is missing or non-positive it is
   recalculated from `sls_sales` as stored, not from the corrected amount.
-- **`LEFT JOIN` in `fact_sales`.** A sale with no matching product or customer keeps its row and gets
-  a `NULL` key, so the fact table has no guaranteed referential integrity.
-- **No date dimension.** The three dates stay as raw columns in the fact table; any month, quarter or
-  year grouping is computed at query time.
+- **`LEFT JOIN` in `fact_sales`.** A sale with no matching product or customer keeps its row and
+  gets a `NULL` key, so the fact table has no guaranteed referential integrity. The test pack checks
+  that this never happens rather than enforcing it with a foreign key.
+- **No date dimension.** The three dates stay as raw columns in the fact table; any month, quarter
+  or year grouping is computed at query time.
 - **Only the current product version is in the dimension.** `prd_end_dt` exists in Silver, but the
-  Gold dimension filters on it, so product history is not modelled as SCD Type 2.
+  Gold dimension filters on it, so product history is not modelled as SCD Type 2 and a sale is
+  joined to today's product version, not the version that was valid when the order was placed.
 - **Surrogate keys are not stable.** Because they come from `ROW_NUMBER()` over a view, a key can
   change between runs. The natural key is the only stable identifier; do not store `customer_key`
   outside the warehouse.
-- **`docs` and `tests` are empty.** Both folders hold a `placeholder` file only.
+- **Deduplication can tie.** The customer dedup orders by `cst_create_date DESC` only. Two rows for
+  the same customer with the same create date would be picked at random, and the result could change
+  between runs.
 
 ---
 
 ## Roadmap
 
-Two improvements are planned for `scripts/silver_load.sql`. Neither is implemented in the current
-scripts.
+Improvements I plan to make. None of them is in the current scripts.
 
 1. **Wrap the six Silver loads in a transaction**, so a failure leaves the layer untouched instead of
    half-loaded: `SET XACT_ABORT ON`, `BEGIN TRANSACTION` before the first `TRUNCATE`, `COMMIT` after
    the last `INSERT`, and `IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION` in the `CATCH` block.
 
-2. **Use `TRY_CAST` for the three sales dates** instead of `CAST`, so an eight-digit value that is not
-   a valid date becomes `NULL` instead of stopping the load:
+2. **Use `TRY_CAST` for the three sales dates** instead of `CAST`, so an eight-digit value that is
+   not a valid date becomes `NULL` instead of stopping the load:
 
    ```sql
    CASE
@@ -475,8 +556,27 @@ scripts.
    The `CAST(... AS VARCHAR(8))` step is required: `TRY_CAST` from `INT` to `DATE` always returns
    `NULL` because there is no direct conversion between the two types.
 
+3. **Move the money columns to `DECIMAL(10,2)`** (`sls_price`, `sls_sales`, `prd_cost`), which
+   removes the integer-division loss behind the `SLV-18` failures.
+
+4. **Break deduplication ties deterministically**, by adding a second column to the `ROW_NUMBER()`
+   ordering in `silver.crm_cust_info`.
+
+5. **Pass the CSV folder as a parameter** instead of hard-coding six `BULK INSERT` paths.
+
+6. **Trim the product category columns in Silver.** `cat`, `subcat` and `maintenance` are copied
+   from Bronze as they are, with no `TRIM` and no `NULL` handling; `SLV-27` checks this.
+
+7. **Add a date dimension** and model product history as SCD Type 2, so a sale joins the product
+   version that was valid on its order date.
+
 ---
 
-## License
+## Credit and license
+
+The project follows **Data With Baraa's SQL Data Warehouse course** on YouTube. The dataset and the
+overall shape of the project come from the course; the scripts in `scripts/` are my own
+implementation, written while working through it, and the checks in `tests/` were written for this
+repository.
 
 MIT. See [LICENSE](LICENSE).
